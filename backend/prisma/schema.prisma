@@ -1,0 +1,215 @@
+// Prisma Schema for Authentisign-Style E-Signature Platform
+// CRITICAL ARCHITECTURAL BOUNDARY: NO DOCUMENT/PDF BINARY OR BASE64 CONTENT IS EVER STORED.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum OrganizationRole {
+  OWNER
+  ADMIN
+  MEMBER
+}
+
+enum DocumentStatus {
+  DRAFT
+  SENT
+  IN_PROGRESS
+  COMPLETED
+  DECLINED
+  EXPIRED
+  CANCELLED
+}
+
+enum SigningRequestStatus {
+  DRAFT
+  SENT
+  IN_PROGRESS
+  COMPLETED
+  DECLINED
+  EXPIRED
+  CANCELLED
+}
+
+enum SignerStatus {
+  PENDING
+  VIEWED
+  SIGNED
+  DECLINED
+}
+
+enum FieldType {
+  SIGNATURE
+  INITIAL
+  NAME
+  DATE
+  TEXT
+  CHECKBOX
+}
+
+model User {
+  id           String               @id @default(uuid())
+  email        String               @unique
+  passwordHash String               @map("password_hash")
+  firstName    String               @map("first_name")
+  lastName     String               @map("last_name")
+  status       UserStatus           @default(ACTIVE)
+  createdAt    DateTime             @default(now()) @map("created_at")
+  updatedAt    DateTime             @updatedAt @map("updated_at")
+  
+  memberships  OrganizationMember[]
+  documents    Document[]           @relation("UserDocuments")
+  signingReqs  SigningRequest[]     @relation("UserSigningRequests")
+
+  @@map("users")
+}
+
+model Organization {
+  id        String               @id @default(uuid())
+  name      String
+  createdAt DateTime             @default(now()) @map("created_at")
+  updatedAt DateTime             @updatedAt @map("updated_at")
+
+  members   OrganizationMember[]
+  documents Document[]
+
+  @@map("organizations")
+}
+
+model OrganizationMember {
+  id             String           @id @default(uuid())
+  organizationId String           @map("organization_id")
+  userId         String           @map("user_id")
+  role           OrganizationRole @default(MEMBER)
+  createdAt      DateTime         @default(now()) @map("created_at")
+
+  organization   Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, userId])
+  @@map("organization_members")
+}
+
+model Document {
+  id             String         @id @default(uuid())
+  ownerId        String         @map("owner_id")
+  organizationId String         @map("organization_id")
+  name           String
+  documentHash   String         @map("document_hash") // SHA-256 hash of original PDF
+  mimeType       String         @default("application/pdf") @map("mime_type")
+  pageCount      Int            @map("page_count")
+  status         DocumentStatus @default(DRAFT)
+  createdAt      DateTime       @default(now()) @map("created_at")
+  updatedAt      DateTime       @updatedAt @map("updated_at")
+
+  owner          User           @relation("UserDocuments", fields: [ownerId], references: [id])
+  organization   Organization   @relation(fields: [organizationId], references: [id])
+  
+  signingRequests SigningRequest[]
+  fields          SignatureField[]
+  auditLogs       AuditLog[]
+
+  @@index([ownerId])
+  @@index([organizationId])
+  @@index([documentHash])
+  @@map("documents")
+}
+
+model SigningRequest {
+  id         String               @id @default(uuid())
+  documentId String               @map("document_id")
+  createdBy  String               @map("created_by")
+  status     SigningRequestStatus @default(DRAFT)
+  expiresAt  DateTime?            @map("expires_at")
+  sentAt     DateTime?            @map("sent_at")
+  completedAt DateTime?           @map("completed_at")
+  createdAt  DateTime             @default(now()) @map("created_at")
+
+  document   Document             @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  creator    User                 @relation("UserSigningRequests", fields: [createdBy], references: [id])
+  
+  signers    Signer[]
+  auditLogs  AuditLog[]
+
+  @@index([documentId])
+  @@map("signing_requests")
+}
+
+model Signer {
+  id                   String       @id @default(uuid())
+  signingRequestId     String       @map("signing_request_id")
+  name                 String
+  email                String
+  role                 String       @default("SIGNER") // e.g. BUYER, SELLER, AGENT
+  signingOrder         Int          @default(1) @map("signing_order")
+  status               SignerStatus @default(PENDING)
+  accessTokenHash      String?      @map("access_token_hash") // SHA-256 hash of signing token
+  accessTokenExpiresAt DateTime?    @map("access_token_expires_at")
+  viewedAt             DateTime?    @map("viewed_at")
+  signedAt             DateTime?    @map("signed_at")
+  declineReason        String?      @map("decline_reason")
+  createdAt            DateTime     @default(now()) @map("created_at")
+
+  signingRequest       SigningRequest   @relation(fields: [signingRequestId], references: [id], onDelete: Cascade)
+  fields               SignatureField[]
+  auditLogs            AuditLog[]
+
+  @@index([signingRequestId])
+  @@index([email])
+  @@index([accessTokenHash])
+  @@map("signers")
+}
+
+model SignatureField {
+  id         String    @id @default(uuid())
+  documentId String    @map("document_id")
+  signerId   String    @map("signer_id")
+  type       FieldType
+  pageNumber Int       @map("page_number")
+  x          Float     // Normalized 0.0 - 1.0 (left ratio)
+  y          Float     // Normalized 0.0 - 1.0 (top ratio)
+  width      Float     // Normalized 0.0 - 1.0 (width ratio)
+  height     Float     // Normalized 0.0 - 1.0 (height ratio)
+  required   Boolean   @default(true)
+  completed  Boolean   @default(false)
+  valueHash  String?   @map("value_hash") // Hash of field value if applicable (NO raw PDF text/sensitive data)
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @updatedAt @map("updated_at")
+
+  document   Document  @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  signer     Signer    @relation(fields: [signerId], references: [id], onDelete: Cascade)
+
+  @@index([documentId])
+  @@index([signerId])
+  @@map("signature_fields")
+}
+
+model AuditLog {
+  id               String    @id @default(uuid())
+  documentId       String    @map("document_id")
+  signingRequestId String?   @map("signing_request_id")
+  signerId         String?   @map("signer_id")
+  event            String
+  ipAddress        String?   @map("ip_address")
+  userAgent        String?   @map("user_agent")
+  metadata         Json?
+  createdAt        DateTime  @default(now()) @map("created_at")
+
+  document         Document        @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  signingRequest   SigningRequest? @relation(fields: [signingRequestId], references: [id], onDelete: Cascade)
+  signer           Signer?         @relation(fields: [signerId], references: [id], onDelete: Cascade)
+
+  @@index([documentId])
+  @@index([signingRequestId])
+  @@map("audit_logs")
+}
